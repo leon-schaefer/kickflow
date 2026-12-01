@@ -5,11 +5,11 @@ import remarkGfm from 'remark-gfm';
 import { abortable } from '@/api/kickbase/tunnel';
 import { useAuth } from '@/auth/AuthProvider';
 import { Modal } from '@/components/Modal';
-import { assistantChatKey, openRouterKey } from '@/storage/keys';
+import { assistantChatKey } from '@/storage/keys';
 import { withOrigin } from '@/shell/useBackTarget';
-import localStore from '@/storage/local';
+import { apiBaseUrl, isApiConfigured, readApiSettings } from './apiSettings';
 import { readChat, saveChat } from './chatStore';
-import { askTransferAssistant } from './openRouter';
+import { askTransferAssistant } from './assistantApi';
 import type { transferContext } from './transferContext';
 import { usePlayerLookup } from './usePlayerLookup';
 import styles from './TransferAssistant.module.css';
@@ -26,8 +26,11 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
   const { userId } = useAuth();
   const location = useLocation();
   const lookupPlayer = usePlayerLookup(leagueId, competitionId);
-  const storageKey = openRouterKey(leagueId);
-  const apiKey = open ? localStore.getItemSync(storageKey) : null;
+  const apiSettings = open ? readApiSettings(leagueId) : null;
+  const configured = apiSettings !== null && isApiConfigured(apiSettings);
+  const recipient = apiSettings?.provider === 'openrouter'
+    ? 'OpenRouter und den Modellanbieter'
+    : (apiSettings && apiBaseUrl(apiSettings)) ?? 'die gewählte API';
   const chatKey = userId ? assistantChatKey(leagueId, userId) : null;
   const [chat, setChat] = useState(() => readChat(chatKey));
   const { draft: question, history } = chat;
@@ -58,8 +61,8 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = question.trim();
-    const key = localStore.getItemSync(storageKey)?.trim();
-    if (!text || !key || request.current) return;
+    const settings = readApiSettings(leagueId);
+    if (!text || !isApiConfigured(settings) || request.current) return;
 
     const controller = new AbortController();
     const { signal } = controller;
@@ -71,7 +74,7 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
       const context = getContext();
       const knownPlayers = [...context.squad, ...(context.market ?? [])];
       const answer = await abortable(askTransferAssistant({
-        apiKey: key,
+        settings,
         question: text,
         context,
         history,
@@ -83,7 +86,9 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
     } catch (reason) {
       if (request.current !== controller) return;
       setError(signal.aborted ? 'Die Anfrage hat zu lange gedauert. Versuche es erneut.'
-        : reason instanceof Error ? reason.message : 'Die Anfrage ist fehlgeschlagen.');
+        : reason instanceof TypeError && settings.provider === 'compatible'
+          ? 'Die API ist im Browser nicht erreichbar. Prüfe die URL und die CORS-Freigabe.'
+          : reason instanceof Error ? reason.message : 'Die Anfrage ist fehlgeschlagen.');
     } finally {
       window.clearTimeout(timeout);
       if (request.current === controller) {
@@ -96,10 +101,10 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
   return (
     <Modal open={open} onClose={onClose} title="KI-Transferassistent" panelClassName={styles.panel}>
       <div className={styles.body}>
-        {history.length === 0 && !pending && (
+        {configured && !pending && (
           <p className={styles.notice}>
             Beim Senden gehen deine Frage, der jüngste Chatverlauf und relevante Ligadaten
-            an OpenRouter und den Modellanbieter.
+            an {recipient}.
           </p>
         )}
         {(history.length > 0 || pending) && (
@@ -108,7 +113,7 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
               <div className={styles.turn} key={index}>
                 <p className={styles.question}><span className={styles.sender}>Du</span>{turn.question}</p>
                 <div className={styles.answer}>
-                  <span className={styles.sender}>GPT-6 Luna</span>
+                  <span className={styles.sender}>Assistent</span>
                   <div className={styles.markdown}>
                     <Markdown
                       remarkPlugins={[remarkGfm]}
@@ -132,14 +137,14 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
             {pending && (
               <div className={styles.turn}>
                 <p className={styles.question}><span className={styles.sender}>Du</span>{question.trim()}</p>
-                <p className={styles.answer} role="status">GPT-6 Luna antwortet …</p>
+                <p className={styles.answer} role="status">Der Assistent antwortet …</p>
               </div>
             )}
           </div>
         )}
-        {!apiKey?.trim() && (
+        {!configured && (
           <p className={styles.notice}>
-            Hinterlege den OpenRouter-Schlüssel für diese Liga in den{' '}
+            Richte die API für diese Liga in den{' '}
             <Link className={styles.settingsLink} to="/settings"
               state={withOrigin(location.pathname + location.search, 'Zur Liga').state}>
               Einstellungen
@@ -159,7 +164,7 @@ export function TransferAssistant({ open, leagueId, competitionId, getContext, o
                 Chat zurücksetzen
               </button>
             )}
-            <button className={styles.submit} type="submit" disabled={pending || !apiKey?.trim() || !question.trim()}>
+            <button className={styles.submit} type="submit" disabled={pending || !configured || !question.trim()}>
               Frage senden
             </button>
           </div>

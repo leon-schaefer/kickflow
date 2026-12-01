@@ -53,7 +53,12 @@ export function variantsKey(leagueId: string, account = '<Konto-ID>'): string {
   return `kickflow.variants.v1.${leagueId}.${account}`;
 }
 
-/** Eigener OpenRouter-API-Schlüssel für den Transferassistenten, pro Liga. */
+/** Anbieter, URL, Schlüssel und Modell des Transferassistenten, pro Liga. */
+export function assistantApiKey(leagueId: string): string {
+  return `kickflow.assistantApi.v1.${leagueId}`;
+}
+
+/** Bisheriger OpenRouter-API-Schlüssel für den Transferassistenten, pro Liga. */
 export function openRouterKey(leagueId: string): string {
   return `kickflow.openRouter.v1.${leagueId}`;
 }

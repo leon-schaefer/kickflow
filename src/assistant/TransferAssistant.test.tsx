@@ -5,11 +5,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { assistantChatKey, openRouterKey } from '@/storage/keys';
 import localStore from '@/storage/local';
 import { TransferAssistant } from './TransferAssistant';
-import { askTransferAssistant } from './openRouter';
+import { askTransferAssistant } from './assistantApi';
 
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ userId: 'manager' }) }));
 vi.mock('./usePlayerLookup', () => ({ usePlayerLookup: () => vi.fn() }));
-vi.mock('./openRouter', () => ({ askTransferAssistant: vi.fn() }));
+vi.mock('./assistantApi', () => ({ askTransferAssistant: vi.fn() }));
 
 afterEach(() => localStore.clearAppData());
 
@@ -75,7 +75,7 @@ it('finishes a pending request with the dialog closed and restores the answer on
 
   await user.type(screen.getByLabelText('Deine Transferfrage'), 'Wen verkaufen?');
   await user.click(screen.getByRole('button', { name: 'Frage senden' }));
-  expect(screen.getByText('GPT-6 Luna antwortet …')).toBeVisible();
+  expect(screen.getByText('Der Assistent antwortet …')).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Schließen' }));
   expect(screen.queryByRole('dialog')).toBeNull();
 

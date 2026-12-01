@@ -9,6 +9,7 @@ import {
   leagueRulesKey,
   variantsKey,
   openRouterKey,
+  assistantApiKey,
   assistantChatKey,
 } from './keys';
 
@@ -112,11 +113,19 @@ export const STORAGE_INVENTORY: readonly StorageEntry[] = [
     personal: true,
   },
   {
+    key: assistantApiKey('<Liga-ID>'),
+    label: 'API-Einstellungen des Transferassistenten',
+    purpose:
+      'Der gewählte Anbieter sowie API-Adresse, Modell und optionale API-Schlüssel bleiben pro Liga in diesem Browser. Der Schlüssel dient zur Anmeldung bei der ausgewählten Schnittstelle.',
+    lifetime: 'Bis du die API-Einstellungen änderst oder die lokalen Daten löschst.',
+    personal: true,
+  },
+  {
     key: openRouterKey('<Liga-ID>'),
     label: 'OpenRouter-API-Schlüssel',
     purpose:
-      'Dein API-Schlüssel für den KI-Transferassistenten, je Liga getrennt. kickflow speichert ihn im Browser und sendet ihn beim Absenden einer Frage zur Anmeldung an OpenRouter.',
-    lifetime: 'Bis du den Schlüssel in den Einstellungen entfernst oder die lokalen Daten löschst.',
+      'Der bisherige OpenRouter-Schlüssel wird je Liga übernommen, wenn du die API-Einstellungen speicherst.',
+    lifetime: 'Bis du die API-Einstellungen speicherst oder die lokalen Daten löschst.',
     personal: true,
   },
   {

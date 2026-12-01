@@ -105,17 +105,19 @@ export function PrivacyScreen() {
       <section className={styles.section}>
         <h2 className={styles.sectionTitle}>Optionaler KI-Transferassistent</h2>
         <p className={styles.text}>
-          Wenn du eine Frage absendest, verbindet sich dein Browser direkt mit OpenRouter.
-          Er sendet deinen OpenRouter-API-Schlüssel zur Anmeldung und übermittelt deine Frage,
+          Wenn du eine Frage absendest, verbindet sich dein Browser direkt mit dem gewählten API-Anbieter.
+          Falls hinterlegt, sendet er den API-Schlüssel zur Anmeldung. Die Anfrage enthält deine Frage,
           den jüngsten Chatverlauf sowie für die Beratung relevante Kader-, Markt-, Budget- und
           Aufstellungsdaten. Bei Bedarf lädt kickflow gezielt Spielerprofile bei Kickbase und gibt
-          die für die Frage relevanten Profildaten an OpenRouter weiter. Dein Kickbase-Zugriffstoken
+          die für die Frage relevanten Profildaten an die gewählte API weiter. Dein Kickbase-Zugriffstoken
           bleibt bei der Verbindung zu Kickbase.
         </p>
         <p className={styles.text}>
-          OpenRouter verarbeitet die Anfrage und deine IP-Adresse und leitet die Anfrageinhalte
-          an den Modellanbieter weiter. Die Anbieter haben eigene Datenschutz- und Speicherregeln.
-          kickflow speichert deinen OpenRouter-Schlüssel pro Liga im lokalen Speicher deines Browsers.
+          Der gewählte API-Anbieter verarbeitet die Anfrage und deine IP-Adresse. OpenRouter leitet
+          die Anfrageinhalte an den Modellanbieter weiter. Die Anbieter haben eigene Datenschutz-
+          und Speicherregeln. Wenn du die Modellliste lädst, erhält die gewählte API deine IP-Adresse
+          und den gegebenenfalls hinterlegten Schlüssel. kickflow speichert die API-Einstellungen
+          pro Liga im lokalen Speicher deines Browsers.
           Den Frageentwurf und die letzten acht Fragen und Antworten speichert kickflow pro Liga
           und Kickbase-Konto in demselben Browser. Den Chat kannst du im Assistenten zurücksetzen,
           den Schlüssel in den Einstellungen entfernen.
@@ -148,7 +150,7 @@ export function PrivacyScreen() {
           kickflow legt die folgenden Einträge im lokalen Speicher deines Browsers
           (localStorage) ab. Das Kickbase-Zugriffstoken und die für eine Aktion erforderlichen
           Kennungen werden verschlüsselt an Kickbase übermittelt. Beim Absenden einer Frage
-          verwendet kickflow den OpenRouter-Schlüssel zur Anmeldung bei OpenRouter.
+          verwendet kickflow den hinterlegten API-Schlüssel zur Anmeldung bei der ausgewählten API.
         </p>
         <div className={styles.tableWrap}>
           <table className={styles.table}>

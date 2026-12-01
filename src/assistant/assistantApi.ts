@@ -1,7 +1,34 @@
 import '@/app/zodConfig';
 import { z } from 'zod';
 
-const MODEL = 'openai/gpt-6-luna';
+import { apiBaseUrl, DEFAULT_OPENROUTER_MODEL, type AssistantApiSettings } from './apiSettings';
+
+const modelsSchema = z.object({
+  data: z.array(z.object({ id: z.string().trim().min(1), name: z.string().optional() })),
+});
+
+function authHeaders(apiKey: string) {
+  return apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : undefined;
+}
+
+export async function loadApiModels(settings: AssistantApiSettings, signal: AbortSignal) {
+  const url = apiBaseUrl(settings);
+  if (!url) throw new Error('Gib die HTTPS-Basis-URL der API ein.');
+  const response = await fetch(`${url}/models`, {
+    headers: authHeaders(settings.apiKey),
+    signal,
+    credentials: 'omit',
+    redirect: 'error',
+  });
+  if (!response.ok) throw new Error(responseError(response.status, 'Die API'));
+  const parsed = modelsSchema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success || parsed.data.data.length === 0) {
+    throw new Error('Die API hat keine Modellliste geliefert.');
+  }
+  const models = new Map(parsed.data.data.map(({ id, name }) => [id, { id, name: name || id }]));
+  return [...models.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 const MAX_LOOKUPS = 3;
 const PLAYER_LOOKUP = 'get_kickflow_player';
 const SYSTEM_PROMPT = `Du berätst einen Kickbase-Manager auf Deutsch bei Käufen und Verkäufen.
@@ -21,7 +48,7 @@ const responseSchema = z.object({
     message: z.object({
       content: z.string().nullish(),
       reasoning_details: z.array(z.unknown()).nullish(),
-      tool_calls: z.array(toolCallSchema).max(MAX_LOOKUPS).optional(),
+      tool_calls: z.array(toolCallSchema).max(MAX_LOOKUPS).nullish(),
     }),
   })).min(1),
 });
@@ -65,22 +92,22 @@ function parsePlayerQuery(raw: string) {
   }
 }
 
-function responseError(status: number) {
+function responseError(status: number, provider: string) {
   switch (status) {
     case 401:
     case 403:
-      return 'OpenRouter hat den Zugriff abgelehnt. Prüfe deinen API-Schlüssel und die Modellfreigabe.';
+      return `${provider} hat den Zugriff abgelehnt. Prüfe deinen API-Schlüssel und die Modellfreigabe.`;
     case 402:
-      return 'Dein OpenRouter-Guthaben reicht für diese Anfrage nicht aus.';
+      return 'Das API-Guthaben reicht für diese Anfrage nicht aus.';
     case 429:
-      return 'OpenRouter erhält gerade zu viele Anfragen. Versuche es gleich erneut.';
+      return `${provider} erhält gerade zu viele Anfragen. Versuche es gleich erneut.`;
     default:
-      return 'OpenRouter konnte die Anfrage gerade nicht beantworten.';
+      return `${provider} konnte die Anfrage gerade nicht beantworten.`;
   }
 }
 
 interface AskInput {
-  apiKey: string;
+  settings: AssistantApiSettings;
   question: string;
   context: unknown;
   history: readonly ChatTurn[];
@@ -88,7 +115,11 @@ interface AskInput {
   signal: AbortSignal;
 }
 
-export async function askTransferAssistant({ apiKey, question, context, history, lookupPlayer, signal }: AskInput) {
+export async function askTransferAssistant({ settings, question, context, history, lookupPlayer, signal }: AskInput) {
+  const url = apiBaseUrl(settings);
+  if (!url) throw new Error('Gib die HTTPS-Basis-URL der API ein.');
+  const openRouter = settings.provider === 'openrouter';
+  const provider = openRouter ? 'OpenRouter' : 'Die API';
   const messages: Message[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   for (const turn of history.slice(-4)) {
     messages.push({ role: 'user', content: turn.question }, { role: 'assistant', content: turn.answer });
@@ -97,24 +128,30 @@ export async function askTransferAssistant({ apiKey, question, context, history,
 
   let remaining = MAX_LOOKUPS;
   for (let round = 0; round <= MAX_LOOKUPS; round++) {
-    const canLookUp = remaining > 0 && round < MAX_LOOKUPS;
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    let canLookUp = remaining > 0 && round < MAX_LOOKUPS;
+    const complete = (withTools: boolean) => fetch(`${url}/chat/completions`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      headers: { ...authHeaders(settings.apiKey), 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: MODEL,
+        model: settings.model,
         messages,
-        reasoning: { effort: 'low' },
-        max_tokens: 2400,
-        tools: canLookUp ? tools : undefined,
+        reasoning: openRouter && settings.model === DEFAULT_OPENROUTER_MODEL ? { effort: 'low' } : undefined,
+        max_tokens: openRouter ? 2400 : undefined,
+        tools: withTools ? tools : undefined,
       }),
       signal,
       credentials: 'omit',
       redirect: 'error',
     });
-    if (!response.ok) throw new Error(responseError(response.status));
+    let response = await complete(canLookUp);
+    // Manche kompatiblen Modelle akzeptieren keine Funktionsaufrufe.
+    if (round === 0 && canLookUp && (response.status === 400 || response.status === 422)) {
+      canLookUp = false;
+      response = await complete(canLookUp);
+    }
+    if (!response.ok) throw new Error(responseError(response.status, provider));
     const parsed = responseSchema.safeParse(await response.json().catch(() => null));
-    if (!parsed.success) throw new Error('OpenRouter hat keine lesbare Antwort geliefert.');
+    if (!parsed.success) throw new Error(`${provider} hat keine lesbare Antwort geliefert.`);
     const { content, reasoning_details, tool_calls: calls } = parsed.data.choices[0].message;
     if (!calls?.length && content?.trim()) return content.trim();
     if (!calls?.length || !canLookUp) break;
@@ -122,7 +159,7 @@ export async function askTransferAssistant({ apiKey, question, context, history,
     messages.push({
       role: 'assistant',
       content: content ?? null,
-      reasoning_details: reasoning_details ?? undefined,
+      reasoning_details: openRouter ? reasoning_details ?? undefined : undefined,
       tool_calls: calls,
     });
     for (const call of calls) {
@@ -135,5 +172,5 @@ export async function askTransferAssistant({ apiKey, question, context, history,
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
     }
   }
-  throw new Error('OpenRouter hat keine abschließende Antwort geliefert. Versuche eine konkretere Frage.');
+  throw new Error(`${provider} hat keine abschließende Antwort geliefert. Versuche eine konkretere Frage.`);
 }

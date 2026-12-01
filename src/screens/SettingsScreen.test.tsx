@@ -1,7 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryRouter, RouterProvider } from 'react-router';
+import { readApiSettings } from '@/assistant/apiSettings';
 import { openRouterKey } from '@/storage/keys';
 import localStore from '@/storage/local';
 import { SettingsScreen } from './SettingsScreen';
@@ -29,6 +30,8 @@ beforeEach(() => {
   logout.mockClear();
   localStore.clearAppData();
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('SettingsScreen', () => {
   it('meldet ab und schickt zum Login', async () => {
@@ -61,15 +64,41 @@ describe('SettingsScreen', () => {
 
     await user.selectOptions(screen.getByLabelText('Liga'), '42');
     await user.type(screen.getByLabelText('OpenRouter-API-Schlüssel'), 'neuer-key');
-    await user.click(screen.getByRole('button', { name: 'Schlüssel speichern' }));
-    expect(await screen.findByText('Schlüssel gespeichert.')).toBeVisible();
-    expect(localStore.getItemSync(openRouterKey('42'))).toBe('neuer-key');
+    await user.click(screen.getByRole('button', { name: 'API-Einstellungen speichern' }));
+    expect(await screen.findByText('API-Einstellungen gespeichert.')).toBeVisible();
+    expect(readApiSettings('42').apiKey).toBe('neuer-key');
 
     await user.selectOptions(screen.getByLabelText('Liga'), '43');
     await user.clear(screen.getByLabelText('OpenRouter-API-Schlüssel'));
-    await user.click(screen.getByRole('button', { name: 'Schlüssel speichern' }));
-    expect(await screen.findByText('Schlüssel entfernt.')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'API-Einstellungen speichern' }));
+    expect(await screen.findByText('API-Einstellungen gespeichert.')).toBeVisible();
     expect(localStore.getItemSync(openRouterKey('43'))).toBeNull();
+    expect(readApiSettings('43').apiKey).toBe('');
   });
 
+  it('lädt das Modell einer kompatiblen API und speichert die Auswahl pro Liga', async () => {
+    const user = userEvent.setup();
+    await localStore.setItem(openRouterKey('42'), 'existing-openrouter-key');
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'chat-1', name: 'Chat One' }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    setup({ fromPath: '/42/market', fromTitle: 'Markt' });
+
+    await user.selectOptions(screen.getByLabelText('API-Anbieter'), 'compatible');
+    await user.type(screen.getByLabelText('API-Basis-URL'), 'https://provider.example/v1/');
+    await user.type(screen.getByLabelText('API-Schlüssel (optional)'), 'custom-key');
+    await user.click(screen.getByRole('button', { name: 'Modelle laden' }));
+    await screen.findByRole('option', { name: 'Chat One' });
+    await user.selectOptions(screen.getByLabelText('Modell'), 'model:chat-1');
+    await user.click(screen.getByRole('button', { name: 'API-Einstellungen speichern' }));
+
+    expect(await screen.findByText('API-Einstellungen gespeichert.')).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith('https://provider.example/v1/models',
+      expect.objectContaining({ headers: { Authorization: 'Bearer custom-key' } }));
+    expect(readApiSettings('42')).toEqual({
+      provider: 'compatible', baseUrl: 'https://provider.example/v1', apiKey: 'custom-key', model: 'chat-1',
+    });
+    expect(readApiSettings('43').provider).toBe('openrouter');
+    await user.selectOptions(screen.getByLabelText('API-Anbieter'), 'openrouter');
+    expect(screen.getByLabelText('OpenRouter-API-Schlüssel')).toHaveValue('existing-openrouter-key');
+  });
 });

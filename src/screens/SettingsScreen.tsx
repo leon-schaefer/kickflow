@@ -1,9 +1,12 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useAuth } from '@/auth/AuthProvider';
 import { getLastLeagueId } from '@/leagues/lastLeague';
 import { useLeagues } from '@/queries/hooks';
-import { openRouterKey } from '@/storage/keys';
+import { loadApiModels } from '@/assistant/assistantApi';
+import {
+  apiBaseUrl, readApiSettings, saveApiSettings, type AssistantApiSettings,
+} from '@/assistant/apiSettings';
 import { PRIVACY_PATH, PRIVACY_TITLE } from '@/legal/legalRoutes';
 import { AppHeader } from '@/shell/AppHeader';
 import { useBackTarget, withOrigin } from '@/shell/useBackTarget';
@@ -80,7 +83,7 @@ export function SettingsScreen() {
             Abmelden
           </button>
 
-          <OpenRouterSettings preferredLeague={back.to.split('/')[1]} />
+          <AssistantSettings preferredLeague={back.to.split('/')[1]} />
 
           <section className={styles.card}>
             <h2 className={styles.cardTitle}>Lokale Daten</h2>
@@ -135,7 +138,7 @@ export function SettingsScreen() {
   );
 }
 
-function OpenRouterSettings({ preferredLeague }: { preferredLeague: string }) {
+function AssistantSettings({ preferredLeague }: { preferredLeague: string }) {
   const leagues = useLeagues();
   const [selectedLeague, setSelectedLeague] = useState('');
   const options = leagues.data ?? [];
@@ -157,7 +160,7 @@ function OpenRouterSettings({ preferredLeague }: { preferredLeague: string }) {
               {options.map((league) => <option key={league.id} value={league.id}>{league.name}</option>)}
             </select>
           </label>
-          <OpenRouterKeyForm key={activeLeague.id} leagueId={activeLeague.id} />
+          <AssistantApiForm key={activeLeague.id} leagueId={activeLeague.id} />
         </>
       ) : (
         <p className={styles.cardBody}>
@@ -170,35 +173,156 @@ function OpenRouterSettings({ preferredLeague }: { preferredLeague: string }) {
   );
 }
 
-function OpenRouterKeyForm({ leagueId }: { leagueId: string }) {
-  const storageKey = openRouterKey(leagueId);
-  const [value, setValue] = useState(() => localStore.getItemSync(storageKey) ?? '');
+function AssistantApiForm({ leagueId }: { leagueId: string }) {
+  const [settings, setSettings] = useState(() => readApiSettings(leagueId));
+  const [models, setModels] = useState<Awaited<ReturnType<typeof loadApiModels>>>([]);
+  const [manualModel, setManualModel] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [modelFeedback, setModelFeedback] = useState('');
   const [saving, setSaving] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const modelRequest = useRef<AbortController | null>(null);
+  const openRouter = settings.provider === 'openrouter';
+
+  useEffect(() => () => {
+    modelRequest.current?.abort();
+    modelRequest.current = null;
+  }, []);
+
+  function update(patch: Partial<AssistantApiSettings>) {
+    setSettings((current) => ({ ...current, ...patch }));
+    setFeedback('');
+  }
+
+  function resetModelList() {
+    modelRequest.current?.abort();
+    modelRequest.current = null;
+    setModels([]);
+    setLoadingModels(false);
+    setModelFeedback('');
+  }
+
+  async function fetchModels() {
+    if (modelRequest.current) return;
+    const controller = new AbortController();
+    modelRequest.current = controller;
+    setLoadingModels(true);
+    setModelFeedback('');
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    try {
+      const list = await loadApiModels(settings, controller.signal);
+      if (modelRequest.current === controller) {
+        setModels(list);
+        setModelFeedback(`${list.length} Modelle geladen.`);
+      }
+    } catch (error) {
+      if (modelRequest.current === controller) {
+        setModelFeedback(error instanceof TypeError
+          ? 'Die Modellliste ist im Browser nicht erreichbar. Prüfe die URL und die CORS-Freigabe der API.'
+          : controller.signal.aborted ? 'Die Modellliste konnte nicht rechtzeitig geladen werden.'
+            : error instanceof Error ? error.message : 'Die Modellliste konnte nicht geladen werden.');
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (modelRequest.current === controller) {
+        modelRequest.current = null;
+        setLoadingModels(false);
+      }
+    }
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const key = value.trim();
+    const baseUrl = apiBaseUrl(settings);
+    if (!baseUrl) {
+      setFeedback('Gib eine gültige HTTPS-Basis-URL ohne Zugangsdaten, Query oder Fragment ein.');
+      return;
+    }
+    const model = settings.model.trim();
+    if (!model) {
+      setFeedback('Wähle ein Modell oder gib eine Modell-ID ein.');
+      return;
+    }
+    const next = { ...settings, apiKey: settings.apiKey.trim(), model, baseUrl: openRouter ? '' : baseUrl };
     setSaving(true);
-    if (key) await localStore.setItem(storageKey, key);
-    else await localStore.removeItem(storageKey);
-    setValue(key);
-    setFeedback(localStore.getItemSync(storageKey) === (key || null)
-      ? key ? 'Schlüssel gespeichert.' : 'Schlüssel entfernt.'
-      : 'Die Änderung konnte in diesem Browser nicht gespeichert werden.');
+    if (await saveApiSettings(leagueId, next)) {
+      setSettings(next);
+      setFeedback('API-Einstellungen gespeichert.');
+    } else {
+      setFeedback('Die Änderung konnte in diesem Browser nicht gespeichert werden.');
+    }
     setSaving(false);
   }
+
+  const modelOptions = settings.model && !models.some((model) => model.id === settings.model)
+    ? [{ id: settings.model, name: settings.model }, ...models]
+    : models;
 
   return (
     <form className={styles.keyForm} onSubmit={save} autoComplete="off">
       <label className={styles.settingField}>
-        OpenRouter-API-Schlüssel
-        <input className={styles.settingInput} type="password" spellCheck={false}
-          value={value} onChange={(event) => { setValue(event.target.value); setFeedback(''); }} />
+        API-Anbieter
+        <select className={styles.settingInput} value={settings.provider} disabled={saving}
+          onChange={(event) => {
+            const provider = event.target.value === 'openrouter' ? 'openrouter' : 'compatible';
+            resetModelList();
+            setManualModel(false);
+            update(readApiSettings(leagueId, provider));
+          }}>
+          <option value="openrouter">OpenRouter</option>
+          <option value="compatible">Andere OpenAI-kompatible API</option>
+        </select>
       </label>
-      <p className={styles.cardBody}>Zum Entfernen das Feld leeren und speichern.</p>
-      <button type="submit" className={cx(layout.pressable, styles.cancelButton)} disabled={saving}>
-        Schlüssel speichern
+      {!openRouter && (
+        <>
+          <label className={styles.settingField}>
+            API-Basis-URL
+            <input className={styles.settingInput} type="url" placeholder="https://api.example.com/v1"
+              value={settings.baseUrl} required disabled={saving}
+              onChange={(event) => {
+                resetModelList();
+                update({ baseUrl: event.target.value });
+              }} />
+          </label>
+          <p className={styles.cardBody}>Die API muss HTTPS verwenden und Anfragen von kickflow im Browser erlauben (CORS).</p>
+        </>
+      )}
+      <label className={styles.settingField}>
+        {openRouter ? 'OpenRouter-API-Schlüssel' : 'API-Schlüssel (optional)'}
+        <input className={styles.settingInput} type="password" spellCheck={false} disabled={saving}
+          value={settings.apiKey} onChange={(event) => {
+            resetModelList();
+            update({ apiKey: event.target.value });
+          }} />
+      </label>
+      <button type="button" className={cx(layout.pressable, styles.cancelButton)} onClick={fetchModels}
+        disabled={saving || loadingModels || !apiBaseUrl(settings)}>
+        {loadingModels ? 'Modelle werden geladen …' : 'Modelle laden'}
+      </button>
+      {modelFeedback && <p className={styles.cardBody} role="status">{modelFeedback}</p>}
+      <label className={styles.settingField}>
+        Modell
+        <select className={styles.settingInput} value={manualModel ? 'manual' : `model:${settings.model}`}
+          disabled={saving} onChange={(event) => {
+            const manual = event.target.value === 'manual';
+            setManualModel(manual);
+            if (!manual) update({ model: event.target.value.slice('model:'.length) });
+          }}>
+          <option value="model:" disabled>Modell auswählen</option>
+          {modelOptions.map(({ id, name }) => <option key={id} value={`model:${id}`}>{name}</option>)}
+          <option value="manual">Modell-ID eingeben</option>
+        </select>
+      </label>
+      {manualModel && (
+        <label className={styles.settingField}>
+          Modell-ID
+          <input className={styles.settingInput} value={settings.model} required disabled={saving}
+            onChange={(event) => update({ model: event.target.value })} />
+        </label>
+      )}
+      <p className={styles.cardBody}>Zum Entfernen des Schlüssels das Feld leeren und speichern.</p>
+      <button type="submit" className={cx(layout.pressable, styles.cancelButton)} disabled={saving || loadingModels}>
+        API-Einstellungen speichern
       </button>
       {feedback && <p className={styles.cardBody} role="status">{feedback}</p>}
     </form>

@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { askTransferAssistant } from './openRouter';
+import { askTransferAssistant, loadApiModels } from './assistantApi';
+import { DEFAULT_OPENROUTER_MODEL, type AssistantApiSettings } from './apiSettings';
+
+const openRouter: AssistantApiSettings = {
+  provider: 'openrouter', baseUrl: '', apiKey: 'test-key', model: DEFAULT_OPENROUTER_MODEL,
+};
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,7 +28,7 @@ it('loads a requested player and sends the tool result back to GPT-6 Luna', asyn
   const signal = new AbortController().signal;
 
   await expect(askTransferAssistant({
-    apiKey: 'test-key',
+    settings: openRouter,
     question: 'Soll ich Kimmich kaufen?',
     context: { balance: 10_000_000 },
     history: [],
@@ -58,8 +63,38 @@ it('does not execute unrecognized tools or invalid arguments', async () => {
   const lookupPlayer = vi.fn();
 
   await expect(askTransferAssistant({
-    apiKey: 'test-key', question: 'Kaufen?', context: {}, history: [], lookupPlayer,
+    settings: openRouter, question: 'Kaufen?', context: {}, history: [], lookupPlayer,
     signal: new AbortController().signal,
   })).resolves.toBe('Dazu fehlen Daten.');
   expect(lookupPlayer).not.toHaveBeenCalled();
+});
+
+it('uses the configured HTTPS API and model, and retries a model that rejects tools', async () => {
+  const settings: AssistantApiSettings = {
+    provider: 'compatible', baseUrl: 'https://provider.example/v1/', apiKey: '', model: 'local-chat',
+  };
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ data: [{ id: 'local-chat' }] }))
+    .mockResolvedValueOnce(new Response(null, { status: 400 }))
+    .mockResolvedValueOnce(completion({ content: 'Prüfe dein Budget.', tool_calls: null }));
+  vi.stubGlobal('fetch', fetchMock);
+  const signal = new AbortController().signal;
+
+  await expect(loadApiModels(settings, signal)).resolves.toEqual([{ id: 'local-chat', name: 'local-chat' }]);
+  await expect(askTransferAssistant({
+    settings, signal, question: 'Kaufen?', context: {}, history: [], lookupPlayer: vi.fn(),
+  })).resolves.toBe('Prüfe dein Budget.');
+
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    'https://provider.example/v1/models',
+    'https://provider.example/v1/chat/completions',
+    'https://provider.example/v1/chat/completions',
+  ]);
+  const [, firstRequest] = fetchMock.mock.calls[1];
+  const [, finalRequest] = fetchMock.mock.calls[2];
+  expect(firstRequest.headers).not.toHaveProperty('Authorization');
+  expect(JSON.parse(firstRequest.body)).toHaveProperty('tools');
+  expect(JSON.parse(finalRequest.body)).toMatchObject({ model: 'local-chat' });
+  expect(JSON.parse(finalRequest.body)).not.toHaveProperty('tools');
+  expect(JSON.parse(finalRequest.body)).not.toHaveProperty('reasoning');
 });
